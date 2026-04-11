@@ -110,13 +110,27 @@ impl MilkyClient {
 type RawEventResult = std::result::Result<reqwest_eventsource::Event, reqwest_eventsource::Error>;
 
 fn build_event_url(base_url: &reqwest::Url) -> Result<reqwest::Url> {
-  base_url.join("event").map_err(Into::into)
+  extend_url(base_url, &["event"])
 }
 
 fn build_api_url<T: ApiEndpoint>(base_url: &reqwest::Url) -> Result<reqwest::Url> {
-  base_url
-    .join(&format!("api/{}", T::NAME))
-    .map_err(Into::into)
+  extend_url(base_url, &["api", T::NAME])
+}
+
+fn extend_url(base_url: &reqwest::Url, segments: &[&str]) -> Result<reqwest::Url> {
+  let mut url = base_url.clone();
+  let mut path_segments = url
+    .path_segments_mut()
+    .map_err(|()| anyhow!("Base URL cannot be used for path joins"))?;
+  path_segments.pop_if_empty();
+
+  for segment in segments {
+    path_segments.push(segment);
+  }
+
+  drop(path_segments);
+
+  Ok(url)
 }
 
 fn websocket_url(event_url: &reqwest::Url) -> Result<reqwest::Url> {
@@ -222,7 +236,7 @@ impl MilkyTransport {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::protocol::EventBotOfflineData;
+  use crate::protocol::{EventBotOfflineData, GetImplInfoInput};
 
   #[test]
   fn parses_milky_push_events() {
@@ -343,5 +357,26 @@ mod tests {
       request.headers().get(reqwest::header::AUTHORIZATION),
       Some(&authorization)
     );
+  }
+
+  #[test]
+  fn preserves_base_path_for_api_urls_without_trailing_slash() {
+    let base_url = reqwest::Url::parse("https://milky.example/base").unwrap();
+
+    let api_url = build_api_url::<GetImplInfoInput>(&base_url).unwrap();
+
+    assert_eq!(
+      api_url.as_str(),
+      "https://milky.example/base/api/get_impl_info"
+    );
+  }
+
+  #[test]
+  fn preserves_base_path_for_event_urls_without_trailing_slash() {
+    let base_url = reqwest::Url::parse("https://milky.example/base").unwrap();
+
+    let event_url = build_event_url(&base_url).unwrap();
+
+    assert_eq!(event_url.as_str(), "https://milky.example/base/event");
   }
 }
