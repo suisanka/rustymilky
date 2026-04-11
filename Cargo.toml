@@ -1,0 +1,23 @@
+[package]
+name = "rustymilky"
+version = "0.1.0"
+edition = "2024"
+
+[[example]]
+name = "echo"
+path = "examples/echo.rs"
+
+[dev-dependencies]
+anyhow = "1.0"
+tokio = { version = "1", features = ["full"] }
+futures-util = "0.3"
+
+[dependencies]
+anyhow = "1.0"
+futures-util = "0.3"
+reqwest = { version = "0.12", features = ["json"] }
+reqwest-eventsource = "0.6.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["net", "rt"] }
+tokio-tungstenite = "0.29.0"
