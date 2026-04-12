@@ -1,16 +1,26 @@
 use std::{error::Error as StdError, time::Duration};
 
 #[derive(Debug, Clone, PartialEq)]
+/// 描述一次重试流程应采用的策略。
 pub enum RetryOptions {
+  /// 禁用重试。
   Disabled,
+  /// 使用固定延迟进行重试。
   Constant {
+    /// 每次重试前等待的固定时长。
     delay: Duration,
+    /// 最多重试次数；`None` 表示无限重试。
     max_retries: Option<usize>,
   },
+  /// 使用指数退避进行重试。
   Exponential {
+    /// 第一次重试前的等待时长。
     initial_delay: Duration,
+    /// 每次重试相对于上一次延迟的倍率。
     factor: f64,
+    /// 延迟上限；`None` 表示不限制。
     max_delay: Option<Duration>,
+    /// 最多重试次数；`None` 表示无限重试。
     max_retries: Option<usize>,
   },
 }
@@ -22,12 +32,16 @@ impl Default for RetryOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 一次即将执行的重试决策。
 pub(crate) struct RetryDecision {
+  /// 当前是第几次重试，起始值为 `1`。
   pub(crate) attempt: usize,
+  /// 本次重试前需要等待的时长。
   pub(crate) delay: Duration,
 }
 
 #[derive(Debug, Clone)]
+/// 根据 [`RetryOptions`] 逐步生成重试决策的状态机。
 pub(crate) struct RetryState {
   options: RetryOptions,
   attempts: usize,

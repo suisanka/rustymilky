@@ -11,8 +11,11 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq)]
+/// [`MilkyClient`] 客户度配置。
 pub struct MilkyClientConfig {
+  /// 事件流断开后的重连策略。
   pub event_reconnect: RetryOptions,
+  /// 普通 API 请求遇到可恢复网络错误时的重试策略。
   pub request_retry: RetryOptions,
 }
 
@@ -31,6 +34,9 @@ impl Default for MilkyClientConfig {
 }
 
 #[derive(Debug, Clone)]
+/// Milky 异步客户端。
+///
+/// 该类型负责发送 API 请求，并可建立 SSE 或 WebSocket 事件流。
 pub struct MilkyClient {
   base_url: reqwest::Url,
   client: reqwest::Client,
@@ -39,10 +45,16 @@ pub struct MilkyClient {
 }
 
 impl MilkyClient {
+  /// 使用默认配置创建客户端。
+  ///
+  /// `token` 会被作为 Bearer Token 写入 `Authorization` 请求头。
   pub fn new(base_url: &str, token: Option<&str>) -> Result<Self> {
     Self::with_config(base_url, token, MilkyClientConfig::default())
   }
 
+  /// 使用显式配置创建客户端。
+  ///
+  /// `base_url` 应指向 Milky API 的根地址，例如 `http://127.0.0.1:3100`。
   pub fn with_config(
     base_url: &str,
     token: Option<&str>,
@@ -78,6 +90,10 @@ impl MilkyClient {
     })
   }
 
+  /// 发送一次 API 请求，并使用客户端默认的请求重试策略。
+  ///
+  /// 该方法会将返回的通用响应包解包为具体输出类型；当服务端返回非零
+  /// `retcode` 时，会转换为错误返回。
   pub async fn request<T>(&self, input: T) -> Result<T::Output>
   where
     T: ApiEndpoint,
@@ -85,6 +101,9 @@ impl MilkyClient {
     self.send_request_with_retry(input, None).await
   }
 
+  /// 发送一次 API 请求，并允许为当前调用覆盖默认重试策略。
+  ///
+  /// 当 `retry` 为 `None` 时，会回退到客户端设定的默认重试策略。
   pub async fn send_request_with_retry<T>(
     &self,
     input: T,
@@ -114,6 +133,7 @@ impl MilkyClient {
     }
   }
 
+  /// 建立一个基于 SSE 的事件流连接。
   pub async fn event_sse(&self) -> Result<MilkyTransport> {
     let url = build_event_url(&self.base_url)?;
     Ok(spawn_sse_transport(
@@ -123,6 +143,7 @@ impl MilkyClient {
     ))
   }
 
+  /// 建立一个基于 WebSocket 的事件流连接。
   pub async fn event_ws(&self) -> Result<MilkyTransport> {
     let event_url = build_event_url(&self.base_url)?;
     let request = websocket_request(&event_url, self.authorization.as_ref())?;
@@ -133,6 +154,7 @@ impl MilkyClient {
     ))
   }
 
+  /// 按传输类型建立事件流连接。
   pub async fn event(&self, kind: MilkyTransportKind) -> Result<MilkyTransport> {
     match kind {
       MilkyTransportKind::WebSocket => self.event_ws().await,
