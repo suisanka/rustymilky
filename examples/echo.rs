@@ -1,7 +1,7 @@
 use anyhow::Result;
 use futures_util::StreamExt;
 use rustymilky::{
-  MilkyClient, MilkyTransportEvent,
+  MilkyClient, MilkyTransport, MilkyTransportEvent,
   protocol::{
     Event, GetImplInfoInput, GroupMemberEntity, IncomingMessage, IncomingSegment,
     IncomingSegmentMentionData, OutgoingSegment, SendGroupMessageInput,
@@ -19,20 +19,47 @@ async fn main() -> Result<()> {
   );
 
   let mut source = client.event_sse().await?;
-  while let Some(event) = source.next().await {
-    let Some(event) = next_transport_event(event)? else {
-      continue;
-    };
+  loop {
+    tokio::select! {
+      signal = tokio::signal::ctrl_c() => {
+        signal?;
+        source.close();
+        println!("Milky stopping...");
+        break;
+      }
+      event = source.next() => {
+        let Some(event) = event else {
+          break;
+        };
 
-    handle_event(&client, event).await?;
+        handle_event(&client, &mut source, event?).await?;
+      }
+    }
   }
 
   Ok(())
 }
 
-async fn handle_event(client: &MilkyClient, event: MilkyTransportEvent) -> Result<()> {
+async fn handle_event(
+  client: &MilkyClient,
+  source: &mut MilkyTransport,
+  event: MilkyTransportEvent,
+) -> Result<()> {
   match event {
     MilkyTransportEvent::Open => println!("Milky Connected"),
+    MilkyTransportEvent::Reconnecting {
+      transport,
+      attempt,
+      next_delay,
+    } => {
+      println!(
+        "Milky {:?} reconnecting: attempt {}, waiting {:?}",
+        transport, attempt, next_delay
+      );
+    }
+    MilkyTransportEvent::Reconnected { transport } => {
+      println!("Milky {:?} reconnected", transport);
+    }
     MilkyTransportEvent::Push(Event::MessageReceive {
       data:
         IncomingMessage::Group {
@@ -74,6 +101,10 @@ async fn handle_event(client: &MilkyClient, event: MilkyTransportEvent) -> Resul
         }
       }
     }
+    MilkyTransportEvent::Push(Event::BotOffline { .. }) => {
+      println!("Milky bot offline, stopping...");
+      source.close();
+    }
 
     _ => {}
   }
@@ -81,69 +112,27 @@ async fn handle_event(client: &MilkyClient, event: MilkyTransportEvent) -> Resul
   Ok(())
 }
 
-fn next_transport_event(
-  event: rustymilky::Result<MilkyTransportEvent>,
-) -> Result<Option<MilkyTransportEvent>> {
-  match event {
-    Ok(event) => Ok(Some(event)),
-    Err(error) if is_recoverable_sse_error(&error) => {
-      eprintln!("Milky SSE disconnected: {error}. Waiting for reconnect...");
-      Ok(None)
-    }
-    Err(error) => Err(error.into()),
-  }
-}
-
-fn is_recoverable_sse_error(error: &rustymilky::Error) -> bool {
-  match error.downcast_ref::<reqwest_eventsource::Error>() {
-    Some(reqwest_eventsource::Error::Transport(_))
-    | Some(reqwest_eventsource::Error::StreamEnded) => true,
-    Some(_) | None => false,
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-  use anyhow::anyhow;
 
   #[test]
-  fn returns_transport_events() {
-    let event = next_transport_event(Ok(MilkyTransportEvent::Open)).unwrap();
+  fn handles_reconnect_lifecycle_events() {
+    let event = handle_runtime_event(MilkyTransportEvent::Reconnecting {
+      transport: rustymilky::MilkyTransportKind::Sse,
+      attempt: 1,
+      next_delay: std::time::Duration::from_millis(10),
+    });
 
-    assert_eq!(event, Some(MilkyTransportEvent::Open));
+    assert_eq!(event, "reconnecting");
   }
 
-  #[test]
-  fn continues_after_stream_end() {
-    let event = next_transport_event(Err(reqwest_eventsource::Error::StreamEnded.into())).unwrap();
-
-    assert_eq!(event, None);
-  }
-
-  #[tokio::test]
-  async fn continues_after_transport_errors() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let error = client
-      .get(format!("http://{addr}"))
-      .send()
-      .await
-      .unwrap_err();
-
-    let event =
-      next_transport_event(Err(reqwest_eventsource::Error::Transport(error).into())).unwrap();
-
-    assert_eq!(event, None);
-  }
-
-  #[test]
-  fn bubbles_non_recoverable_errors() {
-    let error = next_transport_event(Err(anyhow!("boom").into())).unwrap_err();
-
-    assert_eq!(error.to_string(), "boom");
+  fn handle_runtime_event(event: MilkyTransportEvent) -> &'static str {
+    match event {
+      MilkyTransportEvent::Open => "open",
+      MilkyTransportEvent::Reconnecting { .. } => "reconnecting",
+      MilkyTransportEvent::Reconnected { .. } => "reconnected",
+      MilkyTransportEvent::Push(_) => "push",
+    }
   }
 }
