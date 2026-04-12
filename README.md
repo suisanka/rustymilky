@@ -32,18 +32,6 @@ async fn main() -> Result<()> {
 }
 ```
 
-### 调用 API
-通过 `MilkyClient::new` 或 `MilkyClient::with_config` 创建客户端后，就可以直接把 `protocol` 模块中的请求参数类型传给 `client.request(...)`。返回值会自动解包为对应的响应数据类型。
-
-例如，调用 `get_impl_info` API：
-
-```rust,no_run
-let client = MilkyClient::new("http://127.0.0.1:3100", None)?;
-let info = client.request(GetImplInfoInput {}).await?;
-
-println!("Milky Server: {} {}", info.impl_name, info.impl_version);
-```
-
 ### 监听事件
 
 通过 `client.event(...)`、`client.event_ws()` 或 `client.event_sse()` 可以创建事件连接，支持 WebSocket 和 SSE 两种方式。
