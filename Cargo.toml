@@ -1,6 +1,6 @@
 [package]
 name = "rustymilky"
-description = "Milky 的 Rust SDK，提供类型安全的 API 调用和事件流支持。"
+description = "Milky 协议的 Rust SDK"
 repository = "https://github.com/suisanka/rustymilky"
 version = "0.1.0"
 edition = "2024"
