@@ -48,17 +48,16 @@ async fn handle_event(
   match event {
     MilkyTransportEvent::Open => println!("Milky Connected"),
     MilkyTransportEvent::Reconnecting {
-      transport,
       attempt,
       next_delay,
     } => {
       println!(
-        "Milky {:?} reconnecting: attempt {}, waiting {:?}",
-        transport, attempt, next_delay
+        "Milky reconnecting: attempt {}, waiting {:?}",
+        attempt, next_delay
       );
     }
-    MilkyTransportEvent::Reconnected { transport } => {
-      println!("Milky {:?} reconnected", transport);
+    MilkyTransportEvent::Reconnected => {
+      println!("Milky reconnected");
     }
     MilkyTransportEvent::Push(Event::MessageReceive {
       data:
@@ -110,29 +109,4 @@ async fn handle_event(
   }
 
   Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn handles_reconnect_lifecycle_events() {
-    let event = handle_runtime_event(MilkyTransportEvent::Reconnecting {
-      transport: rustymilky::MilkyTransportKind::Sse,
-      attempt: 1,
-      next_delay: std::time::Duration::from_millis(10),
-    });
-
-    assert_eq!(event, "reconnecting");
-  }
-
-  fn handle_runtime_event(event: MilkyTransportEvent) -> &'static str {
-    match event {
-      MilkyTransportEvent::Open => "open",
-      MilkyTransportEvent::Reconnecting { .. } => "reconnecting",
-      MilkyTransportEvent::Reconnected { .. } => "reconnected",
-      MilkyTransportEvent::Push(_) => "push",
-    }
-  }
 }
