@@ -60,6 +60,99 @@ async fn request_retries_network_failures_when_enabled() {
 }
 
 #[tokio::test]
+async fn send_request_with_retry_overrides_client_retry_policy() {
+  let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = reserved.local_addr().unwrap();
+  drop(reserved);
+
+  let accepted_requests = Arc::new(AtomicUsize::new(0));
+  let server_requests = accepted_requests.clone();
+
+  let server = tokio::spawn(async move {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let listener = TcpListener::bind(address).await.unwrap();
+    let (mut stream, _) = listener.accept().await.unwrap();
+    server_requests.fetch_add(1, Ordering::SeqCst);
+    read_http_request(&mut stream).await.unwrap();
+    write_json_response(&mut stream, &impl_info_response_body())
+      .await
+      .unwrap();
+  });
+
+  let client = MilkyClient::with_config(
+    &format!("http://{address}"),
+    None,
+    MilkyClientConfig {
+      event_reconnect: RetryOptions::Disabled,
+      request_retry: RetryOptions::Disabled,
+    },
+  )
+  .unwrap();
+
+  let output = client
+    .send_request_with_retry(
+      GetImplInfoInput {},
+      Some(RetryOptions::Constant {
+        delay: Duration::from_millis(10),
+        max_retries: Some(1),
+      }),
+    )
+    .await
+    .unwrap();
+
+  assert_eq!(output.impl_name, "Milky");
+  assert_eq!(accepted_requests.load(Ordering::SeqCst), 1);
+
+  server.await.unwrap();
+}
+
+#[tokio::test]
+async fn send_request_with_retry_uses_client_default_when_override_is_none() {
+  let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = reserved.local_addr().unwrap();
+  drop(reserved);
+
+  let accepted_requests = Arc::new(AtomicUsize::new(0));
+  let server_requests = accepted_requests.clone();
+
+  let server = tokio::spawn(async move {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let listener = TcpListener::bind(address).await.unwrap();
+    let (mut stream, _) = listener.accept().await.unwrap();
+    server_requests.fetch_add(1, Ordering::SeqCst);
+    read_http_request(&mut stream).await.unwrap();
+    write_json_response(&mut stream, &impl_info_response_body())
+      .await
+      .unwrap();
+  });
+
+  let client = MilkyClient::with_config(
+    &format!("http://{address}"),
+    None,
+    MilkyClientConfig {
+      event_reconnect: RetryOptions::Disabled,
+      request_retry: RetryOptions::Constant {
+        delay: Duration::from_millis(10),
+        max_retries: Some(1),
+      },
+    },
+  )
+  .unwrap();
+
+  let output = client
+    .send_request_with_retry(GetImplInfoInput {}, None)
+    .await
+    .unwrap();
+
+  assert_eq!(output.impl_name, "Milky");
+  assert_eq!(accepted_requests.load(Ordering::SeqCst), 1);
+
+  server.await.unwrap();
+}
+
+#[tokio::test]
 async fn request_does_not_retry_by_default() {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();

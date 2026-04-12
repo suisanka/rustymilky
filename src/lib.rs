@@ -105,8 +105,25 @@ impl MilkyClient {
   where
     T: ApiEndpoint,
   {
+    self.send_request_with_retry(input, None).await
+  }
+
+  pub async fn send_request_with_retry<T>(
+    &self,
+    input: T,
+    retry: Option<RetryOptions>,
+  ) -> Result<T::Output>
+  where
+    T: ApiEndpoint,
+  {
     let url = build_api_url::<T>(&self.base_url)?;
-    let response = self.send_request_with_retry(url, &input).await?;
+    let response = self
+      .send_request_response_with_retry(
+        url,
+        &input,
+        retry.unwrap_or_else(|| self.config.request_retry.clone()),
+      )
+      .await?;
     let output = response.json::<ApiGeneralResponse<T::Output>>().await?;
 
     if output.retcode != 0 {
@@ -385,15 +402,16 @@ impl Drop for MilkyTransport {
 }
 
 impl MilkyClient {
-  async fn send_request_with_retry<T>(
+  async fn send_request_response_with_retry<T>(
     &self,
     url: reqwest::Url,
     input: &T,
+    retry: RetryOptions,
   ) -> Result<reqwest::Response>
   where
     T: ApiEndpoint,
   {
-    let mut retry_state = RetryState::new(self.config.request_retry.clone());
+    let mut retry_state = RetryState::new(retry);
 
     loop {
       match self.client.post(url.clone()).json(input).send().await {
