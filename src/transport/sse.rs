@@ -1,9 +1,9 @@
-use anyhow::anyhow;
 use futures_util::StreamExt;
 use reqwest_eventsource::{EventSource, retry::Never};
+use tracing::{info, warn, error};
 
 use crate::{
-  Result,
+  Error, Result,
   protocol::Event,
   retry::{RetryOptions, RetryState},
   url::build_sse_request,
@@ -38,7 +38,7 @@ pub(crate) fn spawn_sse_transport(
           source
         }
         Err(error) => {
-          let _ = sender.send(Err(error.into()));
+          let _ = sender.send(Err(Error::Transport(error.to_string()))).await;
           return;
         }
       };
@@ -54,42 +54,59 @@ pub(crate) fn spawn_sse_transport(
             Some(Ok(reqwest_eventsource::Event::Open)) => {
               retry_state.reset();
               let transport_event = if connected_once {
+                info!("SSE reconnected");
                 MilkyTransportEvent::Reconnected
               } else {
+                info!("SSE connected");
                 MilkyTransportEvent::Open
               };
               connected_once = true;
 
-              if sender.send(Ok(transport_event)).is_err() {
+              if sender.send(Ok(transport_event)).await.is_err() {
                 return;
               }
             }
             Some(Ok(reqwest_eventsource::Event::Message(content))) => {
-              if !content.id.is_empty() {
+              if content.id.is_empty() {
+                last_event_id = None;
+              } else {
                 last_event_id = Some(content.id.clone());
               }
               if let Some(delay) = content.retry {
-                retry_state.override_delay(delay);
+                retry_state.set_server_suggested_delay(delay);
               }
 
-              if sender
-                .send(parse_message_event(&content.event, &content.data))
-                .is_err()
-              {
-                return;
+              match parse_message_event(&content.event, &content.data) {
+                Ok(Some(transport_event)) => {
+                  if sender.send(Ok(transport_event)).await.is_err() {
+                    return;
+                  }
+                }
+                Ok(None) => {} // skipped unknown event type
+                Err(e) => {
+                  if sender.send(Err(e)).await.is_err() {
+                    return;
+                  }
+                }
               }
             }
             Some(Err(error)) if is_recoverable_sse_error(&error) => {
               let Some(decision) = retry_state.next() else {
-                let _ = sender.send(Err(error.into()));
+                let _ = sender.send(Err(Error::Transport(error.to_string()))).await;
                 return;
               };
+
+              warn!(
+                "SSE disconnected, reconnecting: attempt {}, delay {:?}",
+                decision.attempt, decision.delay
+              );
 
               if sender
                 .send(Ok(MilkyTransportEvent::Reconnecting {
                   attempt: decision.attempt,
                   next_delay: decision.delay,
                 }))
+                .await
                 .is_err()
               {
                 return;
@@ -102,7 +119,8 @@ pub(crate) fn spawn_sse_transport(
               continue 'reconnect;
             }
             Some(Err(error)) => {
-              let _ = sender.send(Err(error.into()));
+              error!("SSE transport unrecoverable error: {}", error);
+              let _ = sender.send(Err(Error::Transport(error.to_string()))).await;
               return;
             }
             None => return,
@@ -115,13 +133,14 @@ pub(crate) fn spawn_sse_transport(
   transport
 }
 
-fn parse_message_event(event_name: &str, data: &str) -> Result<MilkyTransportEvent> {
+fn parse_message_event(event_name: &str, data: &str) -> Result<Option<MilkyTransportEvent>> {
   if event_name != "milky_event" {
-    return Err(anyhow!("Unexpected SSE event type: {event_name}"));
+    warn!("unknown SSE event type: {event_name}, skipping");
+    return Ok(None);
   }
 
   let event: Event = serde_json::from_str(data)?;
-  Ok(MilkyTransportEvent::Push(event))
+  Ok(Some(MilkyTransportEvent::Push(event)))
 }
 
 fn is_recoverable_sse_error(error: &reqwest_eventsource::Error) -> bool {
@@ -146,21 +165,21 @@ mod tests {
 
     assert_eq!(
       event,
-      MilkyTransportEvent::Push(Event::BotOffline {
+      Some(MilkyTransportEvent::Push(Event::BotOffline {
         time: 1712740200,
         self_id: 10001,
         data: EventBotOfflineData {
           reason: "offline".to_string(),
         },
-      })
+      }))
     );
   }
 
   #[test]
-  fn rejects_non_milky_message_types() {
-    let error = parse_message_event("heartbeat", "{}").unwrap_err();
-
-    assert!(error.to_string().contains("Unexpected SSE event type"));
+  fn skips_non_milky_message_types() {
+    let result = parse_message_event("heartbeat", "{}");
+    assert!(result.is_ok());
+    assert!(result.unwrap().is_none());
   }
 
   #[test]
