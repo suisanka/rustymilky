@@ -1,9 +1,10 @@
 use std::{error::Error as StdError, time::Duration};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 /// 描述一次重试流程应采用的策略。
 pub enum RetryOptions {
   /// 禁用重试。
+  #[default]
   Disabled,
   /// 使用固定延迟进行重试。
   Constant {
@@ -25,12 +26,6 @@ pub enum RetryOptions {
   },
 }
 
-impl Default for RetryOptions {
-  fn default() -> Self {
-    Self::Disabled
-  }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// 一次即将执行的重试决策。
 pub(crate) struct RetryDecision {
@@ -46,6 +41,7 @@ pub(crate) struct RetryState {
   options: RetryOptions,
   attempts: usize,
   last_delay: Option<Duration>,
+  server_delay: Option<Duration>,
 }
 
 impl RetryState {
@@ -54,6 +50,7 @@ impl RetryState {
       options,
       attempts: 0,
       last_delay: None,
+      server_delay: None,
     }
   }
 
@@ -66,12 +63,14 @@ impl RetryState {
           return None;
         }
 
+        let actual_delay = self.server_delay.unwrap_or(*delay);
+
         self.attempts = attempt;
-        self.last_delay = Some(*delay);
+        self.last_delay = Some(actual_delay);
 
         Some(RetryDecision {
           attempt,
-          delay: *delay,
+          delay: actual_delay,
         })
       }
       RetryOptions::Exponential {
@@ -91,6 +90,7 @@ impl RetryState {
           self.last_delay.unwrap_or(*initial_delay).mul_f64(*factor)
         };
         let delay = max_delay.map_or(delay, |max_delay| delay.min(max_delay));
+        let delay = self.server_delay.unwrap_or(delay);
 
         self.attempts = attempt;
         self.last_delay = Some(delay);
@@ -105,21 +105,11 @@ impl RetryState {
     self.last_delay = None;
   }
 
-  pub(crate) fn override_delay(&mut self, delay: Duration) {
-    match &mut self.options {
+  pub(crate) fn set_server_suggested_delay(&mut self, delay: Duration) {
+    match &self.options {
       RetryOptions::Disabled => {}
-      RetryOptions::Constant { delay: current, .. } => *current = delay,
-      RetryOptions::Exponential {
-        initial_delay,
-        max_delay,
-        ..
-      } => {
-        *initial_delay = delay;
-        if let Some(max_delay) = max_delay.as_mut() {
-          if *max_delay < delay {
-            *max_delay = delay;
-          }
-        }
+      RetryOptions::Constant { .. } | RetryOptions::Exponential { .. } => {
+        self.server_delay = Some(delay);
       }
     }
   }
@@ -182,13 +172,13 @@ mod tests {
   }
 
   #[test]
-  fn retry_state_applies_override_delay() {
+  fn retry_state_applies_server_suggested_delay() {
     let mut retry_state = RetryState::new(RetryOptions::Constant {
       delay: Duration::from_millis(50),
       max_retries: Some(2),
     });
 
-    retry_state.override_delay(Duration::from_millis(10));
+    retry_state.set_server_suggested_delay(Duration::from_millis(10));
 
     assert_eq!(
       retry_state.next(),
@@ -205,5 +195,27 @@ mod tests {
       })
     );
     assert_eq!(retry_state.next(), None);
+  }
+
+  #[test]
+  fn server_suggested_delay_persists_after_reset() {
+    let mut retry_state = RetryState::new(RetryOptions::Exponential {
+      initial_delay: Duration::from_millis(50),
+      factor: 2.0,
+      max_delay: Some(Duration::from_millis(200)),
+      max_retries: Some(3),
+    });
+
+    retry_state.set_server_suggested_delay(Duration::from_millis(300));
+
+    // After reset, server delay should still be used
+    retry_state.reset();
+    assert_eq!(
+      retry_state.next(),
+      Some(RetryDecision {
+        attempt: 1,
+        delay: Duration::from_millis(300),
+      })
+    );
   }
 }
