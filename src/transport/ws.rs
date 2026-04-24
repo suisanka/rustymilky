@@ -1,9 +1,10 @@
-use anyhow::anyhow;
 use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::{Message, handshake::client::Request};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tracing::{info, warn, error};
 
 use crate::{
-  Result,
+  Error, Result,
   protocol::Event,
   retry::{RetryOptions, RetryState},
 };
@@ -39,15 +40,21 @@ pub(crate) fn spawn_websocket_transport(
         Ok(connection) => connection,
         Err(error) => {
           let Some(decision) = retry_state.next() else {
-            let _ = sender.send(Err(error.into()));
+            let _ = sender.send(Err(Error::Transport(error.to_string()))).await;
             return;
           };
+
+          warn!(
+            "WebSocket connection failed, reconnecting: attempt {}, delay {:?}",
+            decision.attempt, decision.delay
+          );
 
           if sender
             .send(Ok(MilkyTransportEvent::Reconnecting {
               attempt: decision.attempt,
               next_delay: decision.delay,
             }))
+            .await
             .is_err()
           {
             return;
@@ -63,13 +70,15 @@ pub(crate) fn spawn_websocket_transport(
 
       retry_state.reset();
       let transport_event = if connected_once {
+        info!("WebSocket reconnected");
         MilkyTransportEvent::Reconnected
       } else {
+        info!("WebSocket connected");
         MilkyTransportEvent::Open
       };
       connected_once = true;
 
-      if sender.send(Ok(transport_event)).is_err() {
+      if sender.send(Ok(transport_event)).await.is_err() {
         return;
       }
 
@@ -81,17 +90,47 @@ pub(crate) fn spawn_websocket_transport(
             }
           }
           message = source.next() => match message {
-            Some(Ok(Message::Close(_))) | None => {
+            Some(Ok(Message::Close(Some(frame)))) => {
+              if matches!(frame.code, CloseCode::Normal | CloseCode::Away) {
+                info!("WebSocket closed normally, not reconnecting");
+                return;
+              }
+              warn!("WebSocket closed abnormally (code={:?}), reconnecting...", frame.code);
+
               let Some(decision) = retry_state.next() else {
                 return;
               };
 
               if sender
                 .send(Ok(MilkyTransportEvent::Reconnecting {
-
                   attempt: decision.attempt,
                   next_delay: decision.delay,
                 }))
+                .await
+                .is_err()
+              {
+                return;
+              }
+
+              if sleep_or_closed(decision.delay, &mut close_receiver).await {
+                return;
+              }
+
+              continue 'reconnect;
+            }
+            Some(Ok(Message::Close(None))) | None => {
+              warn!("WebSocket disconnected, reconnecting...");
+
+              let Some(decision) = retry_state.next() else {
+                return;
+              };
+
+              if sender
+                .send(Ok(MilkyTransportEvent::Reconnecting {
+                  attempt: decision.attempt,
+                  next_delay: decision.delay,
+                }))
+                .await
                 .is_err()
               {
                 return;
@@ -105,22 +144,28 @@ pub(crate) fn spawn_websocket_transport(
             }
             Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) | Some(Ok(Message::Frame(_))) => {}
             Some(Ok(message)) => {
-              if sender.send(parse_websocket_message(message)).is_err() {
+              if sender.send(parse_websocket_message(message)).await.is_err() {
                 return;
               }
             }
             Some(Err(error)) => {
               let Some(decision) = retry_state.next() else {
-                let _ = sender.send(Err(error.into()));
+                error!("WebSocket transport unrecoverable error: {}", error);
+                let _ = sender.send(Err(Error::Transport(error.to_string()))).await;
                 return;
               };
 
+              warn!(
+                "WebSocket error, reconnecting: attempt {}, delay {:?}",
+                decision.attempt, decision.delay
+              );
+
               if sender
                 .send(Ok(MilkyTransportEvent::Reconnecting {
-
                   attempt: decision.attempt,
                   next_delay: decision.delay,
                 }))
+                .await
                 .is_err()
               {
                 return;
@@ -147,7 +192,7 @@ fn parse_websocket_message(message: Message) -> Result<MilkyTransportEvent> {
       let event: Event = serde_json::from_str(&payload)?;
       Ok(MilkyTransportEvent::Push(event))
     }
-    _ => Err(anyhow!("Unexpected WebSocket message type")),
+    _ => Err(Error::Transport("Unexpected WebSocket message type".into())),
   }
 }
 
