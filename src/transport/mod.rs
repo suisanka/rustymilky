@@ -11,8 +11,11 @@ use crate::{Result, protocol::Event};
 pub(crate) use sse::spawn_sse_transport;
 pub(crate) use ws::spawn_websocket_transport;
 
+const CHANNEL_CAPACITY: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq)]
 /// 事件流中产生的状态变化或事件。
+#[allow(clippy::large_enum_variant)]
 pub enum MilkyTransportEvent {
   /// 收到一条来自服务端的事件。
   Push(Event),
@@ -42,7 +45,7 @@ pub enum MilkyTransportKind {
 ///
 /// [`MilkyTransport`] 实现了 [`Stream`]，每次轮询都会返回一个 [`MilkyTransportEvent`] 或错误。
 pub struct MilkyTransport {
-  receiver: mpsc::UnboundedReceiver<Result<MilkyTransportEvent>>,
+  receiver: mpsc::Receiver<Result<MilkyTransportEvent>>,
   close_signal: watch::Sender<bool>,
 }
 
@@ -68,10 +71,10 @@ impl MilkyTransport {
   /// 创建一组供传输后台任务使用的通道。
   pub(crate) fn channel() -> (
     Self,
-    mpsc::UnboundedSender<Result<MilkyTransportEvent>>,
+    mpsc::Sender<Result<MilkyTransportEvent>>,
     watch::Receiver<bool>,
   ) {
-    let (sender, receiver) = mpsc::unbounded_channel();
+    let (sender, receiver) = mpsc::channel(CHANNEL_CAPACITY);
     let (close_signal, close_receiver) = watch::channel(false);
 
     (
