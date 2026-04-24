@@ -16,7 +16,8 @@ tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
 
 [dependencies]
-anyhow = "1.0"
+thiserror = "2"
+tracing = "0.1"
 futures-util = "0.3"
 reqwest = { version = "0.12", features = ["json"] }
 reqwest-eventsource = "0.6.0"
