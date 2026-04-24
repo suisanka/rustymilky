@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 // Generated from Milky 1.2 (1.2.2)
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 
@@ -34,6 +32,7 @@ impl From<()> for ApiEmptyStruct {
 /// 事件
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event_type")]
+#[allow(clippy::large_enum_variant)]
 pub enum Event {
   /// 机器人离线事件
   #[serde(rename = "bot_offline")]
@@ -3017,6 +3016,7 @@ where
   .serialize(serializer)
 }
 
+#[allow(dead_code)]
 fn serialize_segment_with_field<S, T>(
   serializer: S,
   segment_type: &str,
@@ -3061,6 +3061,7 @@ where
   serde_json::from_value(data).map_err(E::custom)
 }
 
+#[allow(dead_code)]
 fn deserialize_segment_field<E, T>(
   value: &serde_json::Value,
   field_name: &'static str,
@@ -3091,6 +3092,7 @@ where
   Ok(out)
 }
 
+#[allow(dead_code)]
 fn deserialize_optional_drop_bad_element_list<'de, D, T>(
   deserializer: D,
 ) -> Result<Option<Vec<T>>, D::Error>
@@ -3137,6 +3139,7 @@ where
   Ok(out)
 }
 
+#[allow(dead_code)]
 fn deserialize_optional_incoming_segment_list<'de, D>(
   deserializer: D,
 ) -> Result<Option<Vec<IncomingSegment>>, D::Error>
@@ -3166,6 +3169,7 @@ where
   deserialize_drop_bad_element_list::<D, OutgoingSegment>(deserializer)
 }
 
+#[allow(dead_code)]
 fn deserialize_optional_drop_bad_outgoing_segment_list<'de, D>(
   deserializer: D,
 ) -> Result<Option<Vec<OutgoingSegment>>, D::Error>
@@ -3184,6 +3188,7 @@ where
   deserialize_drop_bad_element_list::<D, IncomingMessage>(deserializer)
 }
 
+#[allow(dead_code)]
 fn deserialize_optional_drop_bad_incoming_message_list<'de, D>(
   deserializer: D,
 ) -> Result<Option<Vec<IncomingMessage>>, D::Error>
@@ -3202,6 +3207,7 @@ where
   deserialize_drop_bad_element_list::<D, GroupNotification>(deserializer)
 }
 
+#[allow(dead_code)]
 fn deserialize_optional_drop_bad_group_notification_list<'de, D>(
   deserializer: D,
 ) -> Result<Option<Vec<GroupNotification>>, D::Error>
