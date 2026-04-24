@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use anyhow::{Context, anyhow};
+use tracing::info;
 
 use crate::{
-  Result,
+  Error, Result,
   protocol::{ApiEndpoint, ApiGeneralResponse},
   retry::{RetryOptions, RetryState, is_retryable_request_error},
   transport::{MilkyTransport, MilkyTransportKind, spawn_sse_transport, spawn_websocket_transport},
@@ -17,6 +17,8 @@ pub struct MilkyClientConfig {
   pub event_reconnect: RetryOptions,
   /// 普通 API 请求遇到可恢复网络错误时的重试策略。
   pub request_retry: RetryOptions,
+  /// 每个请求的超时时间；`None` 表示不设置超时。
+  pub request_timeout: Option<Duration>,
 }
 
 impl Default for MilkyClientConfig {
@@ -29,6 +31,7 @@ impl Default for MilkyClientConfig {
         max_retries: None,
       },
       request_retry: RetryOptions::Disabled,
+      request_timeout: None,
     }
   }
 }
@@ -60,27 +63,35 @@ impl MilkyClient {
     token: Option<&str>,
     config: MilkyClientConfig,
   ) -> Result<Self> {
-    let base_url = reqwest::Url::parse(base_url).context("Failed to parse base URL")?;
+    let base_url =
+      reqwest::Url::parse(base_url).map_err(|e| Error::Transport(e.to_string()))?;
 
-    let mut client = reqwest::Client::builder();
+    let mut builder = reqwest::Client::builder();
     let authorization = token
       .map(|token| reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")))
       .transpose()
-      .context("Failed to parse authorization header")?;
+      .map_err(|_| Error::Transport("Failed to parse authorization header".into()))?;
 
     let mut headers = reqwest::header::HeaderMap::new();
     headers.insert(
       reqwest::header::CONTENT_TYPE,
       reqwest::header::HeaderValue::from_str("application/json")
-        .context("Failed to parse content type header")?,
+        .map_err(|_| Error::Transport("Failed to parse content type header".into()))?,
     );
 
     if let Some(authorization) = authorization.as_ref() {
       headers.insert(reqwest::header::AUTHORIZATION, authorization.clone());
     }
 
-    client = client.default_headers(headers);
-    let client = client.build().context("Failed to build client")?;
+    builder = builder.default_headers(headers);
+    if let Some(timeout) = config.request_timeout {
+      builder = builder.timeout(timeout);
+    }
+    let client = builder
+      .build()
+      .map_err(|e| Error::Transport(e.to_string()))?;
+
+    info!("MilkyClient created with base_url: {base_url}");
 
     Ok(Self {
       base_url,
@@ -123,13 +134,12 @@ impl MilkyClient {
     let output = response.json::<ApiGeneralResponse<T::Output>>().await?;
 
     if output.retcode != 0 {
-      Err(anyhow!(
-        "milky error: code={}, message={:?}",
-        output.retcode,
-        output.message
-      ))
+      Err(Error::Protocol {
+        code: output.retcode,
+        message: output.message,
+      })
     } else {
-      output.data.ok_or(anyhow!("milky error: data not found"))
+      output.data.ok_or(Error::MissingData)
     }
   }
 
