@@ -1,4 +1,4 @@
-use anyhow::anyhow;
+use crate::Error;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::{Result, protocol::ApiEndpoint};
@@ -15,7 +15,7 @@ fn extend_url(base_url: &reqwest::Url, segments: &[&str]) -> Result<reqwest::Url
   let mut url = base_url.clone();
   let mut path_segments = url
     .path_segments_mut()
-    .map_err(|()| anyhow!("Base URL cannot be used for path joins"))?;
+    .map_err(|()| Error::Url("Base URL cannot be used for path joins".into()))?;
   path_segments.pop_if_empty();
 
   for segment in segments {
@@ -33,14 +33,14 @@ pub(crate) fn websocket_url(event_url: &reqwest::Url) -> Result<reqwest::Url> {
   match websocket_url.scheme() {
     "http" => websocket_url
       .set_scheme("ws")
-      .map_err(|()| anyhow!("Failed to convert event URL to ws scheme"))?,
+      .map_err(|()| Error::Url("Failed to convert event URL to ws scheme".into()))?,
     "https" => websocket_url
       .set_scheme("wss")
-      .map_err(|()| anyhow!("Failed to convert event URL to wss scheme"))?,
+      .map_err(|()| Error::Url("Failed to convert event URL to wss scheme".into()))?,
     scheme => {
-      return Err(anyhow!(
+      return Err(Error::Url(format!(
         "Unsupported URL scheme for WebSocket transport: {scheme}"
-      ));
+      )));
     }
   }
 
@@ -52,7 +52,10 @@ pub(crate) fn websocket_request(
   authorization: Option<&reqwest::header::HeaderValue>,
 ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
   let websocket_url = websocket_url(event_url)?;
-  let mut request = websocket_url.as_str().into_client_request()?;
+  let mut request = websocket_url
+    .as_str()
+    .into_client_request()
+    .map_err(|e| Error::Url(e.to_string()))?;
 
   if let Some(authorization) = authorization {
     request
